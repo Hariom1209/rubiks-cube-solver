@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Simple Rubik's Cube — Scramble & Solve (reverse)</title>
+  <style>
+    body{font-family:system-ui,Segoe UI,Roboto,Arial;margin:18px;background:#f5f5f7;color:#111}
+    h1{font-size:20px}
+    .controls{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+    button{padding:8px 10px;border-radius:6px;border:1px solid #bbb;background:#fff;cursor:pointer}
+    button.primary{background:#0366d6;color:#fff;border-color:transparent}
+    .net{display:grid;grid-template-columns:1fr 1fr 1fr 1fr;grid-auto-rows:auto;gap:8px;align-items:start;max-width:720px}
+    .face{width:150px;height:150px;display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);gap:4px;padding:6px;border-radius:8px;background:linear-gradient(#fff,#eee);box-shadow:0 1px 3px rgba(0,0,0,.08)}
+    .face .st{border-radius:3px;display:flex;align-items:center;justify-content:center;font-weight:700}
+    .face-title{font-size:12px;margin-bottom:6px}
+    /* net placement */
+    .net .U{grid-column:2;grid-row:1}
+    .net .L{grid-column:1;grid-row:2}
+    .net .F{grid-column:2;grid-row:2}
+    .net .R{grid-column:3;grid-row:2}
+    .net .B{grid-column:4;grid-row:2}
+    .net .D{grid-column:2;grid-row:3}
+
+    .log{white-space:pre-wrap;max-width:720px;background:#fff;padding:10px;border-radius:8px;border:1px solid #e0e0e0;margin-top:12px}
+    .steps{display:flex;gap:8px;align-items:center;margin-top:12px}
+    .moves-row{display:flex;gap:6px;flex-wrap:wrap}
+    input[type=number]{width:70px;padding:6px}
+    .small{padding:6px 8px;font-size:13px}
+  </style>
+</head>
+<body>
+  <h1>Simple Rubik's Cube — Scramble & Solve (reverse of scramble)</h1>
+  <div class="controls">
+    <button id="scrambleBtn" class="primary">Scramble</button>
+    <label>moves: <input id="scrambleCount" type="number" value="20" min="1" max="200" /></label>
+    <button id="solveBtn">Solve</button>
+    <button id="stepPrev">Prev step</button>
+    <button id="stepNext">Next step</button>
+    <button id="playBtn">Play</button>
+    <button id="stopBtn">Stop</button>
+    <label style="margin-left:10px">Manual move:</label>
+    <div class="moves-row" style="margin-left:6px">
+      <button class="moveBtn small">U</button>
+      <button class="moveBtn small">U'</button>
+      <button class="moveBtn small">U2</button>
+      <button class="moveBtn small">R</button>
+      <button class="moveBtn small">R'</button>
+      <button class="moveBtn small">R2</button>
+      <button class="moveBtn small">F</button>
+      <button class="moveBtn small">F'</button>
+      <button class="moveBtn small">F2</button>
+      <button class="moveBtn small">D</button>
+      <button class="moveBtn small">D'</button>
+      <button class="moveBtn small">D2</button>
+      <button class="moveBtn small">L</button>
+      <button class="moveBtn small">L'</button>
+      <button class="moveBtn small">L2</button>
+      <button class="moveBtn small">B</button>
+      <button class="moveBtn small">B'</button>
+      <button class="moveBtn small">B2</button>
+    </div>
+  </div>
+
+  <div class="net" id="cubeNet">
+    <div class="face U"><div class="face-title">U (Up)</div></div>
+    <div class="face R"><div class="face-title">R (Right)</div></div>
+    <div class="face F"><div class="face-title">F (Front)</div></div>
+    <div class="face D"><div class="face-title">D (Down)</div></div>
+    <div class="face L"><div class="face-title">L (Left)</div></div>
+    <div class="face B"><div class="face-title">B (Back)</div></div>
+  </div>
+
+  <div class="steps">
+    <div>Step <span id="stepIndex">0</span>/<span id="stepTotal">0</span></div>
+    <div id="currentMove" style="font-weight:700"></div>
+  </div>
+
+  <div class="log" id="log"></div>
+
+  <script>
+  /*
+    Simple cube implementation using 3D cubie coordinates.
+    - Cube initialized solved.
+    - Rotations implemented as actual 3D rotations on the layer.
+    - Scramble generator produces a random sequence of moves and applies them.
+    - "Solve" simply inverts the scramble (works for cubes created by this tool).
+
+    Notes:
+    - This is a simple educational implementation. The solver simply reverses the scramble.
+    - You can manually rotate faces using the small move buttons.
+  */
+
+  (function(){
+    const COLORS = { r:'#D32F2F', g:'#388E3C', b:'#1976D2', y:'#FBC02D', o:'#F57C00', w:'#FAFAFA', ' ': '#333' };
+    const facesOrder = ['U','R','F','D','L','B'];
+    const coords = [-1,0,1];
+
+    // face config: axis and layer coordinate (1 or -1)
+    const faceCfg = { U:{axis:'y',c:1}, D:{axis:'y',c:-1}, F:{axis:'z',c:1}, B:{axis:'z',c:-1}, R:{axis:'x',c:1}, L:{axis:'x',c:-1} };
+
+    // rotation mapping for clockwise rotation about the *positive* axis
+    const mapX = { U:'B', B:'D', D:'F', F:'U', R:'R', L:'L' };
+    const mapY = { F:'L', L:'B', B:'R', R:'F', U:'U', D:'D' };
+    const mapZ = { U:'R', R:'D', D:'L', L:'U', F:'F', B:'B' };
+
+    function cloneFaceMap(m){ return Object.assign({}, m); }
+
+    class Cube{
+      constructor(){
+        // cubies keyed by "x,y,z" -> map faceLetter -> colorLetter
+        this.cubies = {};
+        for (let x of coords){
+          for (let y of coords){
+            for (let z of coords){
+              const key = `${x},${y},${z}`;
+              const faces = {};
+              if (x===1) faces['R']='r';
+              if (x===-1) faces['L']='o';
+              if (y===1) faces['U']='w';
+              if (y===-1) faces['D']='y';
+              if (z===1) faces['F']='g';
+              if (z===-1) faces['B']='b';
+              this.cubies[key] = faces; // even inner cubies will have empty object
+            }
+          }
+        }
+      }
+
+      clone(){
+        const c = new Cube();
+        c.cubies = {};
+        for (const k in this.cubies) c.cubies[k] = cloneFaceMap(this.cubies[k]);
+        return c;
+      }
+
+      // return array of 9 color letters for a face (top-left -> bottom-right)
+      getFaceColors(face){
+        const out = [];
+        if (face==='U'){
+          for (let z=-1; z<=1; z++) for (let x=-1; x<=1; x++) out.push(this.cubies[`${x},1,${z}`]['U'] || ' ');
+        } else if (face==='D'){
+          for (let z=1; z>=-1; z--) for (let x=-1; x<=1; x++) out.push(this.cubies[`${x},-1,${z}`]['D'] || ' ');
+        } else if (face==='F'){
+          for (let y=1; y>=-1; y--) for (let x=-1; x<=1; x++) out.push(this.cubies[`${x},${y},1`]['F'] || ' ');
+        } else if (face==='B'){
+          for (let y=1; y>=-1; y--) for (let x=1; x>=-1; x--) out.push(this.cubies[`${x},${y},-1`]['B'] || ' ');
+        } else if (face==='R'){
+          for (let y=1; y>=-1; y--) for (let z=1; z>=-1; z--) out.push(this.cubies[`1,${y},${z}`]['R'] || ' ');
+        } else if (face==='L'){
+          for (let y=1; y>=-1; y--) for (let z=-1; z<=1; z++) out.push(this.cubies[`-1,${y},${z}`]['L'] || ' ');
+        }
+        return out;
+      }
+
+      getColorString(){
+        return facesOrder.map(f=>this.getFaceColors(f).join('')).join('');
+      }
+
+      // rotate coordinates one step clockwise around positive axis
+      static rotateCoordOnce([x,y,z], axis){
+        if (axis==='x') return [x, z, -y];
+        if (axis==='y') return [-z, y, x];
+        // axis z
+        return [y, -x, z];
+      }
+
+      // rotate a single cubie's face map one step clockwise (about positive axis)
+      static rotateFaceMapOnce(faceMap, axis){
+        const newMap = {};
+        const map = axis==='x' ? mapX : axis==='y' ? mapY : mapZ;
+        for (const oldDir in faceMap){
+          const newDir = map[oldDir] || oldDir;
+          newMap[newDir] = faceMap[oldDir];
+        }
+        return newMap;
+      }
+
+      // rotate layer given axis ('x'|'y'|'z'), layerCoord (1 or -1) and clockwise relative to positive axis
+      rotateLayer(axis, layerCoord, clockwisePositiveAxis){
+        // number of times to apply single-step clockwise about positive axis
+        const times = clockwisePositiveAxis ? 1 : 3; // 90deg CW or 270deg CW (i.e. 90 CCW)
+        const newCubies = {};
+        // copy outside-layer cubies
+        for (const key in this.cubies){ newCubies[key] = cloneFaceMap(this.cubies[key]); }
+
+        // collect keys in layer
+        const layerKeys = Object.keys(this.cubies).filter(k => {
+          const parts = k.split(',').map(Number);
+          if (axis==='x') return parts[0]===layerCoord;
+          if (axis==='y') return parts[1]===layerCoord;
+          return parts[2]===layerCoord;
+        });
+
+        for (const key of layerKeys){
+          let parts = key.split(',').map(Number);
+          let newParts = parts.slice();
+          let faceMap = cloneFaceMap(this.cubies[key]);
+          for (let t=0;t<times;t++){
+            newParts = Cube.rotateCoordOnce(newParts, axis);
+            faceMap = Cube.rotateFaceMapOnce(faceMap, axis);
+          }
+          const newKey = `${newParts[0]},${newParts[1]},${newParts[2]}`;
+          newCubies[newKey] = faceMap;
+        }
+
+        this.cubies = newCubies;
+      }
+
+      // rotate a named face by human move convention: e.g. 'R' rotates right face clockwise as seen from outside
+      rotate(face, clockwise=true){
+        const cfg = faceCfg[face];
+        if (!cfg) throw new Error('Unknown face '+face);
+        // effective clockwise relative to positive axis depends on whether layerCoord is -1 (viewer on negative axis)
+        // if layerCoord==-1, then user clockwise (looking from face outside) is opposite of clockwise about positive axis
+        const effectiveClockwise = Boolean(clockwise) ^ (cfg.c===-1);
+        this.rotateLayer(cfg.axis, cfg.c, effectiveClockwise);
+      }
+
+      // apply moves like: "R U R' U'"
+      applyMoves(moves){
+        const tokens = moves.trim().split(/\s+/).filter(Boolean);
+        for (const t of tokens){
+          const face = t[0];
+          let suffix = t.slice(1);
+          if (suffix==='') this.rotate(face,true);
+          else if (suffix==="'") this.rotate(face,false);
+          else if (suffix==='2') { this.rotate(face,true); this.rotate(face,true); }
+          else { /* ignore unknown */ }
+        }
+      }
+    }
+
+    // ---------- UI & helpers ----------
+
+    const cube = new Cube();
+    let scrambleMoves = [];
+    let historySteps = []; // {move, state}
+    let playTimer = null;
+    let currentStep = 0;
+
+    function renderCube(c){
+      // render each face into .face elements
+      for (const f of facesOrder){
+        const faceEl = document.querySelector('.face.'+f);
+        // remove old stickers (except title if present)
+        faceEl.querySelectorAll('.st').forEach(n=>n.remove());
+        const colors = c.getFaceColors(f);
+        for (let i=0;i<9;i++){
+          const cell = document.createElement('div');
+          cell.className='st';
+          const ch = colors[i] || ' ';
+          cell.style.background = COLORS[ch] || COLORS[' '];
+          cell.style.border = (ch==='w')? '1px solid #ddd' : '1px solid rgba(0,0,0,0.08)';
+          cell.textContent = '';
+          faceEl.appendChild(cell);
+        }
+      }
+    }
+
+    function log(msg){ document.getElementById('log').textContent = msg; }
+
+    function randomScramble(count){
+      const faces = ['U','R','F','D','L','B'];
+      const suffix = ['',"'",'2'];
+      const moves = [];
+      let lastFace = null;
+      while (moves.length < count){
+        const f = faces[Math.floor(Math.random()*faces.length)];
+        if (f===lastFace) continue; // avoid immediate repetition
+        lastFace = f;
+        const s = suffix[Math.floor(Math.random()*suffix.length)];
+        moves.push(f+s);
+      }
+      return moves;
+    }
+
+    function applyScramble(num){
+      scrambleMoves = randomScramble(num);
+      cube.applyMoves(scrambleMoves.join(' '));
+      renderCube(cube);
+      log('Scramble: '+scrambleMoves.join(' '));
+      // reset history for solver
+      historySteps = [{move:'(scrambled)', state: cube.getColorString()}];
+      currentStep = 0;
+      updateStepUI();
+    }
+
+    function invertMove(m){
+      if (m.endsWith("'")) return m.slice(0,-1);
+      if (m.endsWith('2')) return m; // self-inverse
+      return m+"'";
+    }
+
+    function buildSolveHistory(){
+      if (!scrambleMoves || scrambleMoves.length===0){ log('No scramble recorded to invert.'); return; }
+      // deep clone of cube at scrambled state
+      const working = cube.clone();
+      const inv = [];
+      for (let i=scrambleMoves.length-1;i>=0;i--) inv.push(invertMove(scrambleMoves[i]));
+      historySteps = [{move:'(scrambled)', state: working.getColorString()}];
+      for (const m of inv){ working.applyMoves(m); historySteps.push({move:m, state: working.getColorString()}); }
+      // final state should be solved
+      currentStep = 0;
+      updateStepUI();
+      log('Solver will apply: '+inv.join(' '));
+    }
+
+    function updateStepUI(){
+      document.getElementById('stepTotal').textContent = Math.max(0, historySteps.length-1);
+      document.getElementById('stepIndex').textContent = currentStep;
+      const info = historySteps[currentStep] ? historySteps[currentStep].move : '';
+      document.getElementById('currentMove').textContent = info;
+      // render the state snapshot (state stored as color string)
+      if (historySteps[currentStep]){
+        // to render we reconstruct cube from colorString into a Cube instance
+        renderStateString(historySteps[currentStep].state);
+      }
+    }
+
+    function renderStateString(stateStr){
+      // stateStr is 54 letters in order U,R,F,D,L,B each 9
+      // build a temporary cube and render from it
+      const tmp = new Cube();
+      const faceLetters = facesOrder;
+      let idx = 0;
+      for (const f of faceLetters){
+        const colors = stateStr.slice(idx, idx+9).split('');
+        idx += 9;
+        // place colors back into cubies according to same order used in getFaceColors
+        if (f==='U'){
+          let p=0; for (let z=-1;z<=1;z++) for (let x=-1;x<=1;x++){ tmp.cubies[`${x},1,${z}`]['U']=colors[p++]; }
+        } else if (f==='D'){
+          let p=0; for (let z=1;z>=-1;z--) for (let x=-1;x<=1;x++){ tmp.cubies[`${x},-1,${z}`]['D']=colors[p++]; }
+        } else if (f==='F'){
+          let p=0; for (let y=1;y>=-1;y--) for (let x=-1;x<=1;x++){ tmp.cubies[`${x},${y},1`]['F']=colors[p++]; }
+        } else if (f==='B'){
+          let p=0; for (let y=1;y>=-1;y--) for (let x=1;x>=-1;x--){ tmp.cubies[`${x},${y},-1`]['B']=colors[p++]; }
+        } else if (f==='R'){
+          let p=0; for (let y=1;y>=-1;y--) for (let z=1;z>=-1;z--){ tmp.cubies[`1,${y},${z}`]['R']=colors[p++]; }
+        } else if (f==='L'){
+          let p=0; for (let y=1;y>=-1;y--) for (let z=-1;z<=1;z++){ tmp.cubies[`-1,${y},${z}`]['L']=colors[p++]; }
+        }
+      }
+      renderCube(tmp);
+    }
+
+    // attach UI
+    document.getElementById('scrambleBtn').addEventListener('click', ()=>{
+      const n = parseInt(document.getElementById('scrambleCount').value || '20', 10);
+      applyScramble(n);
+    });
+
+    document.getElementById('solveBtn').addEventListener('click', ()=>{
+      buildSolveHistory();
+    });
+
+    document.getElementById('stepPrev').addEventListener('click', ()=>{
+      if (currentStep>0){ currentStep--; updateStepUI(); }
+    });
+    document.getElementById('stepNext').addEventListener('click', ()=>{
+      if (currentStep < historySteps.length-1){ currentStep++; updateStepUI(); }
+    });
+
+    document.getElementById('playBtn').addEventListener('click', ()=>{
+      if (playTimer) return;
+      playTimer = setInterval(()=>{ if (currentStep < historySteps.length-1){ currentStep++; updateStepUI(); } else { clearInterval(playTimer); playTimer=null; } }, 600);
+    });
+    document.getElementById('stopBtn').addEventListener('click', ()=>{ if (playTimer){ clearInterval(playTimer); playTimer=null; } });
+
+    // manual move buttons
+    document.querySelectorAll('.moveBtn').forEach(b=>b.addEventListener('click', (e)=>{
+      const m = e.target.textContent.trim();
+      cube.applyMoves(m);
+      // after a manual move we clear scramble record (because state is mutated by user)
+      scrambleMoves = [];
+      historySteps = [{move:'(manual)', state:cube.getColorString()}];
+      currentStep = 0;
+      updateStepUI();
+      log('Applied manual move: '+m);
+    }));
+
+    // initial render
+    renderCube(cube);
+    log('Cube initialized (solved). Click "Scramble" to generate cube to solve. "Solve" will invert the scramble moves.');
+
+    // expose for debug
+    window._simpleCube = cube;
+  })();
+  </script>
+</body>
+</html>
